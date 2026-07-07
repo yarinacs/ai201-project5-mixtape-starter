@@ -209,3 +209,30 @@ neighbor in `notification_service.py`, not on the official five-issue list).
   order (`Track 1..5`), and the empty-playlist case still returns `[]` without error (boundary on
   both sides: 0 songs and N songs). 3/3 pass. No query change was needed, so ordering and the
   `get_playlist`/`get_user_playlists` paths that share this service are unaffected.
+
+### RCA — Issue #4: Notified when a friend added my song to a playlist but not when they rated it
+
+- **How I reproduced it:** In a scratch app context I created two users (`sharer`, `rater`) and a
+  song shared by `sharer`, counted `sharer`'s notifications (0), called
+  `rate_song(rater.id, song.id, 5)`, and recounted. The count stayed at **0** — no notification was
+  generated for the sharer. (Issue #3 was originally slated here; it couldn't be reproduced on
+  SQLAlchemy 2.0.51 — see the Phase 2 note — so #4 took its place.)
+- **How I found the root cause:** Traced `POST /songs/<id>/rate`
+  ([routes/songs.py](routes/songs.py) `rate`) → `rate_song()` in
+  [services/notification_service.py](services/notification_service.py). Both the rating action and
+  the playlist-add action live in the *same* file, so I diffed them side by side. `add_to_playlist()`
+  ends with a `create_notification(...)` call gated on `song.shared_by != added_by_user_id`;
+  `rate_song()` had **no equivalent call at all** — it committed the `Rating` and returned. That
+  structural asymmetry between two otherwise-parallel "friend interacts with your song" actions was
+  the moment it was clearly the cause, not just suspicious.
+- **The root cause:** `rate_song()` was missing the notification step entirely. It persisted the
+  rating and returned, so the song's original sharer was never told their song had been rated. The
+  playlist-add path had the notify step; the rating path was simply never given one. Nothing was
+  "wrong" in the rating logic itself — a required side effect was absent.
+- **My fix and side-effect check:** After the `db.session.commit()` in `rate_song()`, added a
+  `create_notification()` call — `notification_type="song_rated"` with a human-readable body —
+  guarded by `if song.shared_by != user_id:` so users aren't notified for rating their own songs,
+  mirroring `add_to_playlist()`'s guard exactly. Verified both sides of that guard: a friend rating
+  the song produces exactly one `song_rated` notification for the sharer; the sharer rating their own
+  song produces none. Ran the full suite (`pytest tests/`) — 13/13 pass, so the rating upsert and
+  the existing playlist-add notification behavior are unaffected.
