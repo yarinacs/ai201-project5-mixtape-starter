@@ -1,5 +1,38 @@
 # Mixtape — Project 5 Submission
 
+## AI Usage
+
+I used Claude Code (Opus) throughout, but deliberately kept it in a **read/explain/verify** role
+rather than a "find the bug for me" role — the guidance that AI is reliable for explaining code
+I've already located but unreliable for diagnosing bugs blind matched what I saw in practice.
+
+**Navigation & comprehension (where AI helped most).** I had it read `models.py` and each service
+and summarize responsibilities, then trace the route → service call chains (e.g. `POST
+/songs/<id>/rate` → `rate_song`). This built the Phase 1 codebase map quickly and pointed me at the
+exact functions to open myself. For the notification bug, asking it to diff the two parallel
+actions in the same file — `add_to_playlist` vs `rate_song` — surfaced the structural asymmetry
+(one calls `create_notification`, the other doesn't) faster than reading them separately would have.
+
+**Verification I insisted on doing by running code, not by trusting explanation.** Every diagnosis
+was confirmed by executing the code with controlled inputs before any fix:
+- Issue #1: ran the Sunday streak test and confirmed `weekday() == 6` is what falsifies the guard.
+- Issue #5: ran the playlist test and read the actual returned list (Track 1–4) rather than assuming.
+- Issue #4: ran a scratch script counting notifications before/after `rate_song`.
+
+**Where AI's first instinct was wrong / incomplete — and I corrected it by testing.** The clearest
+case was **Issue #3 (search duplicates)**. The `outerjoin(song_tags)` in `search_songs` *looks* like
+a textbook duplicate-rows bug, and that's the plausible-but-wrong answer AI (and I) would have
+"fixed" on sight. When I actually ran the search tests they **passed**, and querying the raw join
+returned 1 row, not 3 — because SQLAlchemy 2.0.51 de-duplicates single-entity `Query.all()` results.
+So I couldn't reproduce it in this environment and swapped in Issue #4 instead. This is exactly the
+failure mode the brief warns about: fixing before verifying would have produced a "fix" for a bug
+that doesn't manifest here. I also used AI to answer a narrow factual question once I'd narrowed the
+Sunday bug to a date comparison — the difference between `datetime.weekday()` (Mon=0…Sun=6) and
+`isoweekday()` (Mon=1…Sun=7) — then confirmed the value myself in the test output.
+
+Bottom line: AI accelerated *finding my way around* the code and *explaining* it; the actual
+root-cause confidence came from running each function with specific inputs and reading the results.
+
 ## Phase 1: Codebase Map
 
 Mixtape is a social music-sharing REST API built with **Flask + SQLAlchemy**. Users share
