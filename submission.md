@@ -184,3 +184,28 @@ neighbor in `notification_service.py`, not on the official five-issue list).
   no-ops (`days_since_last == 0`), a skipped day still resets (`days_since_last > 1` → `else`), and
   both consecutive-day cases (mid-week and Sat→Sun) now increment. I verified both sides of the
   boundary: day-gap 1 increments, day-gap 2 resets. 5/5 pass.
+
+### RCA — Issue #5: The last song in a playlist never shows up
+
+- **How I reproduced it:** Ran `tests/test_playlists.py` against the `seed_playlist` fixture, which
+  builds a playlist with 5 songs at positions 1–5 and calls `get_playlist_songs(playlist_id)`.
+  Observed `test_playlist_returns_all_songs` fail with `assert 4 == 5` (only Track 1–4 returned) and
+  `test_playlist_returns_songs_in_order` show the list ending at "Track 4". The empty-playlist test
+  passed, so the fault only showed on non-empty playlists.
+- **How I found the root cause:** Traced `GET /playlists/<id>/songs`
+  ([routes/playlists.py](routes/playlists.py) `get_songs`) → `get_playlist_songs()` in
+  [services/playlist_service.py](services/playlist_service.py). The query itself was correct — it
+  joins `playlist_entries`, filters by playlist, and orders by `position`. The tell was the very
+  last line: `return [song.to_dict() for song in songs[:-1]]`. The `[:-1]` slice drops the final
+  element of an already-correct, position-ordered list. Since the list is ordered ascending by
+  position, `[:-1]` always removes the **highest-position (last-added) song** — matching the report
+  precisely.
+- **The root cause:** The return statement sliced the result list with `songs[:-1]`, discarding the
+  last song on every non-empty playlist. The database query and ordering were fine; the truncation
+  happened purely in the Python return expression. On an empty playlist `[][:-1]` is still `[]`,
+  which is why the empty case never surfaced the bug.
+- **My fix and side-effect check:** Changed `songs[:-1]` to `songs` so every song is serialized.
+  Side-effect check — re-ran `test_playlists.py`: the 5-song playlist now returns all 5 in position
+  order (`Track 1..5`), and the empty-playlist case still returns `[]` without error (boundary on
+  both sides: 0 songs and N songs). 3/3 pass. No query change was needed, so ordering and the
+  `get_playlist`/`get_user_playlists` paths that share this service are unaffected.
